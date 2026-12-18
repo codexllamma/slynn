@@ -85,6 +85,7 @@ export interface DBHealthStatus {
 
 export interface ChannelHealthStatus {
   enabled?: boolean;
+  valid?: boolean;
   connected?: boolean;
   session_valid?: boolean;
   status?: string;

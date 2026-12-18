@@ -39,9 +39,9 @@ export function Dashboard({
   }, []);
 
   const dbOnline = health ? health.db?.connected !== false : false;
-  const flipkartConnected = Boolean(health?.flipkart?.connected ?? health?.flipkart?.session_valid);
+  const flipkartValid = health?.flipkart?.valid === true;
   const meeshoEnabled = health?.meesho?.enabled !== false;
-  const meeshoConnected = Boolean(health?.meesho?.connected ?? health?.meesho_session_valid);
+  const meeshoValid = health?.meesho?.valid === true;
   const shadowMode = Boolean(health?.shadow_mode);
 
   return (
@@ -85,30 +85,30 @@ export function Dashboard({
 
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
-              flipkartConnected
+              flipkartValid
                 ? 'bg-sky-50 text-sky-700 border-sky-200'
                 : 'bg-amber-50 text-amber-700 border-amber-200'
             }`}
           >
-            <span className={`h-1.5 w-1.5 rounded-full ${flipkartConnected ? 'bg-sky-500' : 'bg-amber-500'}`} />
-            Flipkart: {flipkartConnected ? 'Connected' : 'Auth Needed'}
+            <span className={`h-1.5 w-1.5 rounded-full ${flipkartValid ? 'bg-sky-500' : 'bg-amber-500'}`} />
+            Flipkart: {flipkartValid ? 'Connected' : 'Auth Needed'}
           </span>
 
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
               !meeshoEnabled
                 ? 'bg-slate-100 text-slate-500 border-slate-200'
-                : meeshoConnected
+                : meeshoValid
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                   : 'bg-amber-50 text-amber-700 border-amber-200'
             }`}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                !meeshoEnabled ? 'bg-slate-400' : meeshoConnected ? 'bg-emerald-500' : 'bg-amber-500'
+                !meeshoEnabled ? 'bg-slate-400' : meeshoValid ? 'bg-emerald-500' : 'bg-amber-500'
               }`}
             />
-            Meesho: {!meeshoEnabled ? 'Disabled' : meeshoConnected ? 'Connected' : 'Auth Needed'}
+            Meesho: {!meeshoEnabled ? 'Disabled' : meeshoValid ? 'Connected' : 'Auth Needed'}
           </span>
 
           {shadowMode && (
