@@ -6,6 +6,7 @@ import { ChatbotInput } from './ChatbotInput';
 import { ProductCatalog } from './ProductCatalog';
 import { LedgerTable } from './LedgerTable';
 import { DatabaseStatusBanner } from './DatabaseStatusBanner';
+import { DevToolsPopover } from './DevToolsPopover';
 
 export function Dashboard({
   products,
@@ -38,14 +39,10 @@ export function Dashboard({
     }
   }, []);
 
-  const dbOnline = health ? health.db?.connected !== false : false;
-  const flipkartValid = health?.flipkart?.valid === true;
-  const meeshoEnabled = health?.meesho?.enabled !== false;
-  const meeshoValid = health?.meesho?.valid === true;
-  const shadowMode = Boolean(health?.shadow_mode);
-
   return (
     <div className="max-w-7xl mx-auto space-y-8 relative font-sans">
+      {/* Subtle top-right DevTools telemetry popover */}
+      <DevToolsPopover health={health} />
       {/* Toast Notification */}
       <div
         className={`fixed bottom-6 right-6 z-[100] transition-all duration-500 ease-out transform ${
@@ -68,55 +65,9 @@ export function Dashboard({
         )}
       </div>
 
-      {/* Header + Live Status Pills */}
-      <header className="flex flex-col items-center gap-3 pt-6 pb-2">
+      {/* Minimal Centered Header */}
+      <header className="flex justify-center pt-8 pb-4">
         <h1 className="text-3xl tracking-widest uppercase font-light text-slate-800">Slyn</h1>
-        <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-semibold">
-          <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
-              dbOnline
-                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                : 'bg-rose-50 text-rose-700 border-rose-200'
-            }`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${dbOnline ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-            DB: {dbOnline ? 'Online' : 'Offline'}
-          </span>
-
-          <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
-              flipkartValid
-                ? 'bg-sky-50 text-sky-700 border-sky-200'
-                : 'bg-amber-50 text-amber-700 border-amber-200'
-            }`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${flipkartValid ? 'bg-sky-500' : 'bg-amber-500'}`} />
-            Flipkart: {flipkartValid ? 'Connected' : 'Auth Needed'}
-          </span>
-
-          <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
-              !meeshoEnabled
-                ? 'bg-slate-100 text-slate-500 border-slate-200'
-                : meeshoValid
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  : 'bg-amber-50 text-amber-700 border-amber-200'
-            }`}
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                !meeshoEnabled ? 'bg-slate-400' : meeshoValid ? 'bg-emerald-500' : 'bg-amber-500'
-              }`}
-            />
-            Meesho: {!meeshoEnabled ? 'Disabled' : meeshoValid ? 'Connected' : 'Auth Needed'}
-          </span>
-
-          {shadowMode && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase tracking-wider">
-              SHADOW MODE
-            </span>
-          )}
-        </div>
       </header>
 
       {/* Database Failure & Probe Recovery Banner */}

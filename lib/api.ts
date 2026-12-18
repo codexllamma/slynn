@@ -129,12 +129,14 @@ export interface DashboardSummary {
 export interface CsvIngestRowError {
   row: number;
   sku?: string;
-  issue: string;
+  message?: string;
+  error?: string;
+  issue?: string;
 }
 
 export interface CsvIngestResponse {
   dry_run: boolean;
-  total_rows: number;
+  total_rows?: number;
   valid_rows: number;
   error_rows: number;
   upserted_count?: number;

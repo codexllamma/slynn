@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { ingestCsvAction } from '@/app/actions';
 import type { CsvIngestResponse } from '@/lib/api';
@@ -23,7 +24,16 @@ export function CsvIngestModal({ isOpen, onClose, showToast, onApiError }: CsvIn
   const [dryRunResult, setDryRunResult] = useState<CsvIngestResponse | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const resetState = () => {
     setFile(null);
@@ -109,10 +119,18 @@ export function CsvIngestModal({ isOpen, onClose, showToast, onApiError }: CsvIn
   };
 
   const canConfirm = Boolean(file && dryRunResult && dryRunResult.error_rows === 0 && dryRunResult.valid_rows > 0);
+  const totalRows = dryRunResult
+    ? dryRunResult.total_rows ?? dryRunResult.valid_rows + dryRunResult.error_rows
+    : 0;
 
-  return (
-    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-      <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div
+        className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm"
+        onClick={handleClose}
+        aria-hidden="true"
+      />
+      <div className="relative z-10 bg-white w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100">
           <div>
@@ -132,7 +150,7 @@ export function CsvIngestModal({ isOpen, onClose, showToast, onApiError }: CsvIn
         </div>
 
         {/* Body */}
-        <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
+        <div className="p-6 space-y-5 overflow-y-auto flex-1">
           {/* Dropzone */}
           <div
             onDragOver={(e) => {
@@ -184,7 +202,7 @@ export function CsvIngestModal({ isOpen, onClose, showToast, onApiError }: CsvIn
               <div className="grid grid-cols-3 gap-3">
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
                   <p className="text-[11px] font-semibold text-slate-500 uppercase">Total Rows</p>
-                  <p className="text-xl font-bold text-slate-800 mt-0.5">{dryRunResult.total_rows}</p>
+                  <p className="text-xl font-bold text-slate-800 mt-0.5">{totalRows}</p>
                 </div>
                 <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
                   <p className="text-[11px] font-semibold text-emerald-600 uppercase">Valid Rows</p>
@@ -233,7 +251,9 @@ export function CsvIngestModal({ isOpen, onClose, showToast, onApiError }: CsvIn
                           <tr key={idx} className="border-b border-slate-100 last:border-b-0">
                             <td className="py-2 px-3 font-mono font-semibold text-slate-700">{err.row}</td>
                             <td className="py-2 px-3 font-mono text-slate-600">{err.sku || '-'}</td>
-                            <td className="py-2 px-3 text-rose-700">{err.issue}</td>
+                            <td className="py-2 px-3 text-rose-700">
+                              {err.message ?? err.error ?? err.issue ?? '—'}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -277,6 +297,7 @@ export function CsvIngestModal({ isOpen, onClose, showToast, onApiError }: CsvIn
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
