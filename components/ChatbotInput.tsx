@@ -1,17 +1,38 @@
 'use client';
 
 import { useState, useRef, useEffect, useMemo } from 'react';
-import { createMultiItemOrder, createProduct, updateProduct, type OrderItemInput } from '@/app/actions';
-import { uploadProductImage } from '@/lib/supabase';
-import { computeCartSubTotal, parseNumber } from '@/lib/orderMath';
+import {
+  createMultiItemOrder,
+  createProduct,
+  updateProduct,
+  uploadProductMediaAction,
+  type OrderItemInput,
+} from '@/app/actions';
+import { calculateOrderTotals, computeCartSubTotal, parseNumber } from '@/lib/orderMath';
 
-export function ChatbotInput({ products, activeView, onViewChange, onClose, showToast }: { products: any[], activeView: string, onViewChange: (view: any) => void, onClose: () => void, showToast?: (msg: string, type: 'info'|'success'|'error') => void }) {
+export function ChatbotInput({
+  products,
+  activeView,
+  onViewChange,
+  onClose,
+  showToast,
+  onApiError,
+}: {
+  products: any[];
+  activeView: string;
+  onViewChange: (view: any) => void;
+  onClose: () => void;
+  showToast?: (msg: string, type: 'info' | 'success' | 'error') => void;
+  onApiError?: (code?: string, message?: string) => void;
+}) {
   const [step, setStep] = useState(0);
   const [actionType, setActionType] = useState<'SALE' | 'ADD_PRODUCT' | null>(null);
   
   const [channel, setChannel] = useState('');
   const [cartItems, setCartItems] = useState<any[]>([]);
   const [customerDetails, setCustomerDetails] = useState({ name: '', email: '', phone: '', address: '' });
+  const [discountInput, setDiscountInput] = useState<string>('');
+  const [receivedAmountInput, setReceivedAmountInput] = useState<string>('');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchCategory, setSearchCategory] = useState<'ALL' | 'ONLINE_RETAIL' | 'OFFLINE_RETAIL' | 'WHOLESALE'>('ALL');
@@ -56,6 +77,8 @@ export function ChatbotInput({ products, activeView, onViewChange, onClose, show
     setChannel('');
     setCartItems([]);
     setCustomerDetails({ name: '', email: '', phone: '', address: '' });
+    setDiscountInput('');
+    setReceivedAmountInput('');
     setSelectedSearchProduct(null);
     setCreatedOrderId(null);
     resetNewProductForm();
@@ -116,6 +139,7 @@ export function ChatbotInput({ products, activeView, onViewChange, onClose, show
         return {
           isNew: false,
           productId: item.productId,
+          variantId: item.variantId,
           quantity: Math.max(0, Math.trunc(parseNumber(item.quantity, 0))),
           pricePerUnit: Math.max(0, parseNumber(item.price, 0)),
         };
@@ -125,31 +149,51 @@ export function ChatbotInput({ products, activeView, onViewChange, onClose, show
         channel: channel as any,
         items: payloadItems,
         customerDetails: customerDetails.name ? customerDetails.name : undefined,
+        discount: discountInput ? Math.max(0, parseNumber(discountInput, 0)) : 0,
+        receivedAmount: receivedAmountInput ? Math.max(0, parseNumber(receivedAmountInput, 0)) : 0,
       });
-      
-      if(showToast) showToast('Order logged successfully!', 'success');
+
+      if (!res.success) {
+        onApiError?.(res.code, res.error);
+        if (showToast) showToast('Error: ' + (res.error || 'Could not create order'), 'error');
+        setLoading(false);
+        return;
+      }
+
+      if (showToast) showToast('Order logged successfully!', 'success');
       setCreatedOrderId(res.orderId || null);
       setStep(7);
       onViewChange('ORDERS');
     } catch (e: any) {
-      if(showToast) showToast('Error: ' + e.message, 'error');
+      if (showToast) showToast('Error: ' + e.message, 'error');
     }
     setLoading(false);
+  };
+
+  const uploadSingleFile = async (file: File): Promise<string | null> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await uploadProductMediaAction(formData);
+    if (!res.success) {
+      onApiError?.(res.code, res.error);
+      throw new Error(res.error || 'Image upload failed');
+    }
+    return res.url || null;
   };
 
   const handleAddProduct = async () => {
     setLoading(true);
     setIsUploading(true);
     try {
-      if(!newProductName) throw new Error("Name required");
-      
-      const imageUrls = [];
+      if (!newProductName) throw new Error('Name required');
+
+      const imageUrls: string[] = [];
       for (const f of imageFiles) {
-        const url = await uploadProductImage(f);
+        const url = await uploadSingleFile(f);
         if (url) imageUrls.push(url);
       }
 
-      await createProduct({
+      const res = await createProduct({
         name: newProductName,
         sku,
         description,
@@ -158,14 +202,22 @@ export function ChatbotInput({ products, activeView, onViewChange, onClose, show
         printName: printName || undefined,
         imageUrls,
         basePrice: Number(basePrice),
-        variants: newVariants.map(v => ({ size: v.size, stock: Number(v.quantity), price: Number(v.price) || Number(basePrice) }))
+        variants: newVariants.map((v) => ({
+          size: v.size,
+          stock: Number(v.quantity),
+          price: Number(v.price) || Number(basePrice),
+        })),
       });
-      if(showToast) showToast('Product added successfully!', 'success');
+      if (!res.success) {
+        onApiError?.(res.code, res.error);
+        throw new Error(res.error || 'Failed to add product');
+      }
+      if (showToast) showToast('Product added successfully!', 'success');
       reset();
       onViewChange('CATALOG');
       onClose();
     } catch (e: any) {
-      if(showToast) showToast('Error: ' + e.message, 'error');
+      if (showToast) showToast('Error: ' + e.message, 'error');
     }
     setIsUploading(false);
     setLoading(false);
@@ -339,26 +391,69 @@ export function ChatbotInput({ products, activeView, onViewChange, onClose, show
                 </div>
                 {(() => {
                   const subTotal = computeCartSubTotal(cartItems);
-                  const gst = Number((subTotal * 0.05).toFixed(2));
-                  const finalTotal = Math.round(subTotal + gst);
+                  const totals = calculateOrderTotals([{ quantity: 1, pricePerUnit: subTotal }], {
+                    discount: discountInput ? parseNumber(discountInput, 0) : 0,
+                    taxRate: 5.0,
+                    receivedAmount: receivedAmountInput ? parseNumber(receivedAmountInput, 0) : 0,
+                  });
                   return (
                     <>
-                      <div className="flex justify-between border-b border-slate-200 pb-2">
-                        <span className="text-sm font-semibold text-slate-500">Sub Total:</span>
-                        <span className="text-sm font-bold text-slate-800">₹{subTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                      <div className="grid grid-cols-2 gap-3 pt-1">
+                        <div>
+                          <label className="text-xs font-semibold text-slate-500 block mb-1">
+                            Discount (₹, optional)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            placeholder="0"
+                            className="w-full border border-slate-200 bg-white rounded-lg p-2 text-sm focus:outline-none focus:border-sky-400"
+                            value={discountInput}
+                            onChange={(e) => setDiscountInput(e.target.value)}
+                          />
+                        </div>
+                        <div>
+                          <label className="text-xs font-semibold text-slate-500 block mb-1">
+                            Received Amount (₹, optional)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            placeholder="0"
+                            className="w-full border border-slate-200 bg-white rounded-lg p-2 text-sm focus:outline-none focus:border-sky-400"
+                            value={receivedAmountInput}
+                            onChange={(e) => setReceivedAmountInput(e.target.value)}
+                          />
+                        </div>
                       </div>
                       <div className="flex justify-between border-b border-slate-200 pb-2">
+                        <span className="text-sm font-semibold text-slate-500">Sub Total:</span>
+                        <span className="text-sm font-bold text-slate-800">₹{totals.subTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                      </div>
+                      {totals.discount > 0 && (
+                        <div className="flex justify-between border-b border-slate-200 pb-2">
+                          <span className="text-sm font-semibold text-slate-500">Discount:</span>
+                          <span className="text-sm font-bold text-emerald-700">-₹{totals.discount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between border-b border-slate-200 pb-2">
                         <span className="text-sm font-semibold text-slate-500">CGST (2.5%):</span>
-                        <span className="text-sm font-bold text-slate-800">₹{(gst / 2).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                        <span className="text-sm font-bold text-slate-800">₹{(totals.taxAmount / 2).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                       </div>
                       <div className="flex justify-between border-b border-slate-200 pb-2">
                         <span className="text-sm font-semibold text-slate-500">SGST (2.5%):</span>
-                        <span className="text-sm font-bold text-slate-800">₹{(gst / 2).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                        <span className="text-sm font-bold text-slate-800">₹{(totals.taxAmount / 2).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                       </div>
                       <div className="flex justify-between border-slate-200 pt-2">
                         <span className="text-lg font-bold text-slate-800">Final Total:</span>
-                        <span className="text-lg font-bold text-sky-700">₹{finalTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                        <span className="text-lg font-bold text-sky-700">₹{totals.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                       </div>
+                      {totals.receivedAmount > 0 && (
+                        <div className="flex justify-between text-xs text-slate-600">
+                          <span>Balance Due:</span>
+                          <span className="font-bold">₹{totals.balance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                        </div>
+                      )}
                     </>
                   );
                 })()}
@@ -433,18 +528,34 @@ export function ChatbotInput({ products, activeView, onViewChange, onClose, show
                   <button onClick={async () => {
                     if(!newProductName) return alert("Name required");
                     setIsUploading(true);
-                    const urls = [];
-                    for (const f of imageFiles) {
-                      const url = await uploadProductImage(f);
-                      if (url) urls.push(url);
-                    }
-                    setIsUploading(false);
+                    try {
+                      const urls: string[] = [];
+                      for (const f of imageFiles) {
+                        const url = await uploadSingleFile(f);
+                        if (url) urls.push(url);
+                      }
 
-                    setCartItems([...cartItems, {
-                      isNew: true, name: newProductName, description, category, color, printName, imageUrls: urls, basePrice, variants: newVariants
-                    }]);
-                    resetNewProductForm();
-                    setStep(3); // Go back to Add Products menu
+                      setCartItems([
+                        ...cartItems,
+                        {
+                          isNew: true,
+                          name: newProductName,
+                          description,
+                          category,
+                          color,
+                          printName,
+                          imageUrls: urls,
+                          basePrice,
+                          variants: newVariants,
+                        },
+                      ]);
+                      resetNewProductForm();
+                      setStep(3);
+                    } catch (e: any) {
+                      if (showToast) showToast('Error: ' + e.message, 'error');
+                    } finally {
+                      setIsUploading(false);
+                    }
                   }} className="flex-1 bg-purple-600 text-white font-bold py-2 rounded hover:bg-purple-700 disabled:opacity-50" disabled={isUploading}>{isUploading ? 'Uploading...' : 'Add to Consignment'}</button>
                   <button onClick={() => { resetNewProductForm(); setStep(3); }} className="flex-1 bg-gray-200 text-gray-700 font-bold py-2 rounded hover:bg-gray-300">Cancel</button>
                 </div>

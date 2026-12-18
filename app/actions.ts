@@ -1,14 +1,38 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import prisma from '@/lib/prisma';
-import { Channel } from '@prisma/client';
-import { calculateOrderTotals, parseNumber } from '@/lib/orderMath';
+import { getServerSession } from 'next-auth';
+import { authOptions } from '@/lib/auth';
+import {
+  ApiError,
+  type Channel,
+  type CsvIngestResponse,
+  type DBProbeResponse,
+  type HealthResponse,
+  type Order,
+  type SyncResponse,
+  addProductImageApi,
+  createOrderApi,
+  createProductApi,
+  deleteProductImageApi,
+  downloadCsvTemplate,
+  getHealth,
+  getOrders,
+  ingestCsvApi,
+  probeDatabase,
+  syncSkuApi,
+  triggerSyncApi,
+  updateProductApi,
+  updateVariantStockApi,
+  uploadMediaApi,
+} from '@/lib/api';
+import { parseNumber } from '@/lib/orderMath';
 
 export type OrderItemInput =
   | {
       isNew?: false;
       productId: string;
+      variantId?: string;
       hsnSac?: string;
       quantity: number | string;
       unit?: string;
@@ -33,6 +57,58 @@ export type OrderItemInput =
       }>;
     };
 
+async function getAccessToken(): Promise<string | undefined> {
+  try {
+    const session = await getServerSession(authOptions);
+    return (session as any)?.accessToken as string | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function formatActionError(err: unknown): { error: string; code: string } {
+  if (err instanceof ApiError) {
+    return { error: err.message, code: err.code };
+  }
+  return {
+    error: err instanceof Error ? err.message : 'Unexpected server error',
+    code: 'API_ERROR',
+  };
+}
+
+export async function checkBackendHealthAction(): Promise<{
+  ok: boolean;
+  health?: HealthResponse;
+  error?: string;
+  code?: string;
+}> {
+  try {
+    const token = await getAccessToken();
+    const health = await getHealth(token);
+    return { ok: true, health };
+  } catch (err) {
+    return { ok: false, ...formatActionError(err) };
+  }
+}
+
+export async function probeDatabaseAction(): Promise<{
+  ok: boolean;
+  result?: DBProbeResponse;
+  error?: string;
+  code?: string;
+}> {
+  try {
+    const token = await getAccessToken();
+    const result = await probeDatabase(token);
+    if (result.connected) {
+      revalidatePath('/');
+    }
+    return { ok: true, result };
+  } catch (err) {
+    return { ok: false, ...formatActionError(err) };
+  }
+}
+
 export async function createMultiItemOrder(data: {
   channel: Channel;
   customerDetails?: string;
@@ -40,197 +116,77 @@ export async function createMultiItemOrder(data: {
   discount?: number | string;
   taxRate?: number | string;
   items: OrderItemInput[];
-}) {
+}): Promise<{ success: boolean; orderId?: string; error?: string; code?: string }> {
   const { channel, customerDetails, items } = data;
 
   if (!Array.isArray(items) || items.length === 0) {
-    throw new Error('At least one item is required to create an order.');
+    return { success: false, error: 'At least one item is required to create an order.', code: 'VALIDATION_ERROR' };
   }
 
-  const result = await prisma.$transaction(async (tx) => {
-    const orderItemsToCreate: Array<{
-      productId: string;
-      hsnSac?: string;
-      quantity: number;
-      unit: string;
-      pricePerUnit: number;
-      totalPrice: number;
-    }> = [];
-
-    for (const item of items) {
+  try {
+    const normalizedItems = items.map((item) => {
       if (item.isNew) {
-        const productName = item.name?.trim();
-        if (!productName) {
-          throw new Error('New product name is required.');
-        }
-
         const basePrice = Math.max(0, parseNumber(item.basePrice, 0));
-        const normalizedVariants = (Array.isArray(item.variants) ? item.variants : [])
-          .map((v) => {
-            const qty = Math.max(0, Math.trunc(parseNumber(v.quantity, 0)));
-            const unitPrice = Math.max(0, parseNumber(v.price, 0) || basePrice);
-            return {
-              size: (v.size || 'Free').trim() || 'Free',
-              quantity: qty,
-              price: unitPrice,
-            };
-          })
-          .filter((v) => v.quantity > 0);
-
-        if (normalizedVariants.length === 0) {
-          throw new Error(`Product "${productName}" must have at least one variant with quantity > 0.`);
-        }
-
-        const imageUrls = Array.isArray(item.imageUrls) ? item.imageUrls.filter(Boolean) : [];
-        const createdProduct = await tx.product.create({
-          data: {
-            name: productName,
-            description: item.description,
-            category: item.category,
-            salesCategory: channel,
-            color: item.color,
-            printName: item.printName,
-            imageUrl: imageUrls[0],
-            basePrice,
-            variants: {
-              create: normalizedVariants.map((v) => ({
-                size: v.size,
-                stock: v.quantity,
-                price: v.price,
-              })),
-            },
-            images: {
-              create: imageUrls.map((url, i) => ({
-                url,
-                isPrimary: i === 0,
-              })),
-            },
-          },
-        });
-
-        for (const variant of normalizedVariants) {
-          const totalPrice = Number((variant.quantity * variant.price).toFixed(2));
-          orderItemsToCreate.push({
-            productId: createdProduct.id,
-            hsnSac: item.hsnSac,
-            quantity: variant.quantity,
-            unit: item.unit || 'Pcs',
-            pricePerUnit: variant.price,
-            totalPrice,
-          });
-        }
-      } else {
-        if (!item.productId) {
-          throw new Error('Product ID is missing for order item.');
-        }
-
-        const quantity = Math.max(0, Math.trunc(parseNumber(item.quantity, 0)));
-        if (quantity <= 0) {
-          throw new Error('Item quantity must be greater than 0.');
-        }
-
-        const pricePerUnit = Math.max(0, parseNumber(item.pricePerUnit ?? item.price, 0));
-        const totalPrice = Number((quantity * pricePerUnit).toFixed(2));
-
-        orderItemsToCreate.push({
-          productId: item.productId,
+        return {
+          isNew: true as const,
+          name: item.name.trim(),
+          description: item.description,
+          category: item.category,
+          color: item.color,
+          printName: item.printName,
+          imageUrls: Array.isArray(item.imageUrls) ? item.imageUrls.filter(Boolean) : [],
+          basePrice,
           hsnSac: item.hsnSac,
-          quantity,
           unit: item.unit || 'Pcs',
-          pricePerUnit,
-          totalPrice,
-        });
+          variants: (Array.isArray(item.variants) ? item.variants : []).map((v) => ({
+            size: (v.size || 'Free').trim() || 'Free',
+            quantity: Math.max(0, Math.trunc(parseNumber(v.quantity, 0))),
+            price: Math.max(0, parseNumber(v.price, 0) || basePrice),
+          })),
+        };
       }
-    }
 
-    if (orderItemsToCreate.length === 0) {
-      throw new Error('No valid order items to create.');
-    }
-
-    const {
-      subTotal,
-      discount,
-      taxRate,
-      taxAmount,
-      totalAmount,
-      receivedAmount,
-      balance,
-    } = calculateOrderTotals(orderItemsToCreate, {
-      discount: data.discount ?? 0,
-      taxRate: data.taxRate ?? 5.0,
-      receivedAmount: data.receivedAmount ?? 0,
+      return {
+        isNew: false as const,
+        productId: item.productId,
+        variantId: item.variantId,
+        hsnSac: item.hsnSac,
+        quantity: Math.max(0, Math.trunc(parseNumber(item.quantity, 0))),
+        unit: item.unit || 'Pcs',
+        pricePerUnit: Math.max(0, parseNumber(item.pricePerUnit ?? item.price, 0)),
+      };
     });
 
-    if (
-      !Number.isFinite(subTotal) ||
-      !Number.isFinite(taxAmount) ||
-      !Number.isFinite(totalAmount) ||
-      !Number.isFinite(balance)
-    ) {
-      throw new Error('Order totals evaluated to a non-finite number.');
-    }
-
-    const order = await tx.order.create({
-      data: {
+    const token = await getAccessToken();
+    const res = await createOrderApi(
+      {
         channel,
-        subTotal,
-        discount,
-        taxRate,
-        taxAmount,
-        totalAmount,
-        receivedAmount,
-        balance,
-        customerDetails: customerDetails || null,
-        items: {
-          create: orderItemsToCreate,
-        },
+        customerDetails: customerDetails || undefined,
+        receivedAmount: Math.max(0, parseNumber(data.receivedAmount, 0)),
+        discount: Math.max(0, parseNumber(data.discount, 0)),
+        taxRate: parseNumber(data.taxRate, 5.0),
+        items: normalizedItems,
       },
-    });
+      token
+    );
 
-    await tx.invoice.create({
-      data: {
-        orderId: order.id,
-        invoiceNumber: `INV-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      },
-    });
-
-    return order;
-  });
-
-  revalidatePath('/');
-  return { success: true, orderId: result.id };
+    revalidatePath('/');
+    return { success: true, orderId: res.orderId || res.id || res.order?.id };
+  } catch (err) {
+    return { success: false, ...formatActionError(err) };
+  }
 }
 
-export async function fetchLedger(filters?: { searchTerm?: string; channel?: Channel | 'ALL'; }) {
-  let whereClause: any = {};
-
-  if (filters?.channel && filters.channel !== 'ALL') {
-    whereClause.channel = filters.channel;
+export async function fetchLedger(filters?: {
+  searchTerm?: string;
+  channel?: Channel | 'ALL';
+}): Promise<Order[]> {
+  try {
+    const token = await getAccessToken();
+    return await getOrders(filters, token);
+  } catch {
+    return [];
   }
-
-  if (filters?.searchTerm) {
-    whereClause.OR = [
-      { items: { some: { product: { name: { contains: filters.searchTerm, mode: 'insensitive' } } } } },
-      { items: { some: { product: { printName: { contains: filters.searchTerm, mode: 'insensitive' } } } } },
-      { customerDetails: { contains: filters.searchTerm, mode: 'insensitive' } },
-      { invoice: { invoiceNumber: { contains: filters.searchTerm, mode: 'insensitive' } } }
-    ];
-  }
-
-  const orders = await prisma.order.findMany({
-    where: whereClause,
-    include: {
-      invoice: true,
-      items: {
-        include: {
-          product: true
-        }
-      }
-    },
-    orderBy: { orderDate: 'desc' },
-  });
-
-  return orders;
 }
 
 export async function createProduct(data: {
@@ -238,88 +194,204 @@ export async function createProduct(data: {
   sku?: string;
   description?: string;
   category?: string;
+  salesCategory?: Channel;
   color?: string;
   printName?: string;
   imageUrls?: string[];
   basePrice: number | string;
   variants: Array<{ size: string; stock: number | string; price?: number | string }>;
-}) {
-  const basePrice = Math.max(0, parseNumber(data.basePrice, 0));
-  await prisma.product.create({
-    data: {
-      name: data.name,
-      sku: data.sku || undefined,
-      description: data.description,
-      category: data.category,
-      color: data.color,
-      printName: data.printName,
-      imageUrl: data.imageUrls && data.imageUrls.length > 0 ? data.imageUrls[0] : undefined,
-      basePrice,
-      variants: {
-        create: data.variants.map(v => ({
+}): Promise<{ success: boolean; error?: string; code?: string }> {
+  try {
+    const basePrice = Math.max(0, parseNumber(data.basePrice, 0));
+    const token = await getAccessToken();
+    await createProductApi(
+      {
+        name: data.name,
+        sku: data.sku || undefined,
+        description: data.description,
+        category: data.category,
+        salesCategory: data.salesCategory,
+        color: data.color,
+        printName: data.printName,
+        imageUrls: data.imageUrls,
+        basePrice,
+        variants: data.variants.map((v) => ({
           size: v.size,
           stock: Math.max(0, Math.trunc(parseNumber(v.stock, 0))),
           price: Math.max(0, parseNumber(v.price, 0)) || basePrice,
-        }))
+        })),
       },
-      images: {
-        create: data.imageUrls?.map((url, i) => ({
-          url,
-          isPrimary: i === 0,
-        })) || []
-      }
+      token
+    );
+    revalidatePath('/');
+    return { success: true };
+  } catch (err) {
+    return { success: false, ...formatActionError(err) };
+  }
+}
+
+export async function updateProductStock(
+  variantId: string,
+  newStock: number
+): Promise<{ success: boolean; error?: string; code?: string }> {
+  try {
+    const token = await getAccessToken();
+    await updateVariantStockApi(variantId, Math.max(0, Math.trunc(parseNumber(newStock, 0))), token);
+    revalidatePath('/');
+    return { success: true };
+  } catch (err) {
+    return { success: false, ...formatActionError(err) };
+  }
+}
+
+export async function updateProduct(
+  id: string,
+  data: {
+    name: string;
+    sku?: string;
+    description?: string;
+    category?: string;
+    salesCategory?: Channel;
+    color?: string;
+    printName?: string;
+    basePrice: number;
+  }
+): Promise<{ success: boolean; error?: string; code?: string }> {
+  try {
+    const token = await getAccessToken();
+    await updateProductApi(
+      id,
+      {
+        name: data.name,
+        sku: data.sku || null,
+        description: data.description,
+        category: data.category,
+        salesCategory: data.salesCategory,
+        color: data.color,
+        printName: data.printName,
+        basePrice: Math.max(0, parseNumber(data.basePrice, 0)),
+      },
+      token
+    );
+    revalidatePath('/');
+    return { success: true };
+  } catch (err) {
+    return { success: false, ...formatActionError(err) };
+  }
+}
+
+export async function uploadProductMediaAction(
+  formData: FormData
+): Promise<{ success: boolean; url?: string; error?: string; code?: string }> {
+  try {
+    const file = formData.get('file');
+    if (!(file instanceof Blob)) {
+      return { success: false, error: 'No file provided', code: 'VALIDATION_ERROR' };
     }
-  });
-  revalidatePath('/');
+    const token = await getAccessToken();
+    const filename = file instanceof File ? file.name : 'upload.jpg';
+    const res = await uploadMediaApi(file, filename, token);
+    return { success: true, url: res.url };
+  } catch (err) {
+    return { success: false, ...formatActionError(err) };
+  }
 }
 
-export async function updateProductStock(variantId: string, newStock: number) {
-  await prisma.productVariant.update({
-    where: { id: variantId },
-    data: { stock: newStock },
-  });
-  revalidatePath('/');
+export async function addProductImageRecord(
+  productId: string,
+  url: string
+): Promise<{ success: boolean; error?: string; code?: string }> {
+  try {
+    const token = await getAccessToken();
+    await addProductImageApi(productId, url, false, token);
+    revalidatePath('/');
+    return { success: true };
+  } catch (err) {
+    return { success: false, ...formatActionError(err) };
+  }
 }
 
-export async function updateProduct(id: string, data: {
-  name: string;
-  sku?: string;
-  description?: string;
-  category?: string;
-  salesCategory?: Channel;
-  color?: string;
-  printName?: string;
-  basePrice: number;
-}) {
-  await prisma.product.update({
-    where: { id },
-    data: {
-      name: data.name,
-      sku: data.sku || null,
-      description: data.description,
-      category: data.category,
-      salesCategory: data.salesCategory,
-      color: data.color,
-      printName: data.printName,
-      basePrice: data.basePrice,
-    },
-  });
-  revalidatePath('/');
+export async function deleteProductImageRecord(
+  imageId: string
+): Promise<{ success: boolean; error?: string; code?: string }> {
+  try {
+    const token = await getAccessToken();
+    await deleteProductImageApi(imageId, token);
+    revalidatePath('/');
+    return { success: true };
+  } catch (err) {
+    return { success: false, ...formatActionError(err) };
+  }
 }
 
-export async function addProductImageRecord(productId: string, url: string) {
-  await prisma.productImage.create({
-    data: {
-      productId,
-      url,
+export async function triggerMarketplaceSyncAction(): Promise<{
+  success: boolean;
+  data?: SyncResponse;
+  error?: string;
+  code?: string;
+}> {
+  try {
+    const token = await getAccessToken();
+    const data = await triggerSyncApi(token);
+    revalidatePath('/');
+    return { success: true, data };
+  } catch (err) {
+    return { success: false, ...formatActionError(err) };
+  }
+}
+
+export async function syncProductSkuAction(sku: string): Promise<{
+  success: boolean;
+  data?: SyncResponse;
+  error?: string;
+  code?: string;
+}> {
+  try {
+    const token = await getAccessToken();
+    const data = await syncSkuApi(sku, token);
+    revalidatePath('/');
+    return { success: true, data };
+  } catch (err) {
+    return { success: false, ...formatActionError(err) };
+  }
+}
+
+export async function downloadCsvTemplateAction(): Promise<{
+  success: boolean;
+  csv?: string;
+  error?: string;
+  code?: string;
+}> {
+  try {
+    const token = await getAccessToken();
+    const csv = await downloadCsvTemplate(token);
+    return { success: true, csv };
+  } catch (err) {
+    return { success: false, ...formatActionError(err) };
+  }
+}
+
+export async function ingestCsvAction(
+  formData: FormData,
+  dryRun: boolean
+): Promise<{
+  success: boolean;
+  data?: CsvIngestResponse;
+  error?: string;
+  code?: string;
+}> {
+  try {
+    const file = formData.get('file');
+    if (!(file instanceof Blob)) {
+      return { success: false, error: 'Please select a CSV file.', code: 'VALIDATION_ERROR' };
     }
-  });
-  revalidatePath('/');
-}
-
-export async function deleteProductImageRecord(imageId: string) {
-  await prisma.productImage.delete({
-    where: { id: imageId }
-  });
-  revalidatePath('/');
+    const token = await getAccessToken();
+    const data = await ingestCsvApi(file, dryRun, token);
+    if (!dryRun) {
+      revalidatePath('/');
+    }
+    return { success: true, data };
+  } catch (err) {
+    return { success: false, ...formatActionError(err) };
+  }
 }

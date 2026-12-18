@@ -2,24 +2,25 @@ import { describe, expect, test, vi, beforeEach } from 'vitest';
 import { calculateOrderTotals, computeCartSubTotal, parseNumber } from '../lib/orderMath';
 
 const mocks = vi.hoisted(() => ({
-  orderCreate: vi.fn(),
-  invoiceCreate: vi.fn(),
-  productCreate: vi.fn(),
+  createOrderApi: vi.fn(),
   revalidatePath: vi.fn(),
 }));
 
-vi.mock('@/lib/prisma', () => ({
-  default: {
-    $transaction: vi.fn(async (cb: any) =>
-      cb({
-        order: { create: mocks.orderCreate },
-        invoice: { create: mocks.invoiceCreate },
-        product: { create: mocks.productCreate },
-      })
-    ),
-    product: { create: mocks.productCreate },
-  },
+vi.mock('next-auth', () => ({
+  getServerSession: vi.fn(async () => ({ accessToken: 'test-token' })),
 }));
+
+vi.mock('@/lib/auth', () => ({
+  authOptions: {},
+}));
+
+vi.mock('@/lib/api', async () => {
+  const actual = await import('../lib/api');
+  return {
+    ...actual,
+    createOrderApi: mocks.createOrderApi,
+  };
+});
 
 vi.mock('next/cache', () => ({
   revalidatePath: mocks.revalidatePath,
@@ -79,38 +80,49 @@ describe('orderMath helpers', () => {
 describe('createMultiItemOrder server action', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.orderCreate.mockResolvedValue({ id: 'order-123' });
-    mocks.invoiceCreate.mockResolvedValue({ id: 'inv-123' });
-    mocks.productCreate.mockResolvedValue({ id: 'prod-new-1' });
+    mocks.createOrderApi.mockResolvedValue({ success: true, orderId: 'order-123' });
   });
 
-  test('computes finite totals for comma-formatted strings and never passes NaN to prisma.order.create', async () => {
+  test('sanitizes comma-formatted numbers and forwards variantId, discount, and receivedAmount to Go API', async () => {
     const res = await createMultiItemOrder({
       channel: 'WHOLESALE',
       customerDetails: 'Acme Store',
+      discount: '500',
+      receivedAmount: '20,000',
       items: [
         {
           productId: 'prod-1',
-          quantity: '10' as any,
-          pricePerUnit: '4,260.00' as any,
+          variantId: 'var-1',
+          quantity: '10',
+          pricePerUnit: '4,260.00',
         },
       ],
     });
 
     expect(res).toEqual({ success: true, orderId: 'order-123' });
-    expect(mocks.orderCreate).toHaveBeenCalledTimes(1);
-    const createArg = mocks.orderCreate.mock.calls[0][0].data;
-    expect(createArg.subTotal).toBe(42600);
-    expect(createArg.taxAmount).toBe(2130);
-    expect(createArg.totalAmount).toBe(44730);
-    expect(createArg.balance).toBe(44730);
-    expect(Number.isFinite(createArg.subTotal)).toBe(true);
-    expect(Number.isFinite(createArg.taxAmount)).toBe(true);
-    expect(Number.isFinite(createArg.totalAmount)).toBe(true);
-    expect(Number.isFinite(createArg.balance)).toBe(true);
+    expect(mocks.createOrderApi).toHaveBeenCalledTimes(1);
+    expect(mocks.createOrderApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channel: 'WHOLESALE',
+        customerDetails: 'Acme Store',
+        discount: 500,
+        receivedAmount: 20000,
+        taxRate: 5,
+        items: [
+          expect.objectContaining({
+            isNew: false,
+            productId: 'prod-1',
+            variantId: 'var-1',
+            quantity: 10,
+            pricePerUnit: 4260,
+          }),
+        ],
+      }),
+      'test-token'
+    );
   });
 
-  test('creates inline new products and calculates order totals cleanly', async () => {
+  test('normalizes inline new products cleanly', async () => {
     const res = await createMultiItemOrder({
       channel: 'OFFLINE_RETAIL',
       customerDetails: 'Walk-in',
@@ -125,30 +137,28 @@ describe('createMultiItemOrder server action', () => {
     });
 
     expect(res).toEqual({ success: true, orderId: 'order-123' });
-    expect(mocks.productCreate).toHaveBeenCalledTimes(1);
-    const orderData = mocks.orderCreate.mock.calls[0][0].data;
-    expect(orderData.subTotal).toBe(42600);
-    expect(orderData.taxAmount).toBe(2130);
-    expect(orderData.totalAmount).toBe(44730);
-    expect(orderData.items.create).toEqual([
-      {
-        productId: 'prod-new-1',
-        hsnSac: undefined,
-        quantity: 30,
-        unit: 'Pcs',
-        pricePerUnit: 1420,
-        totalPrice: 42600,
-      },
-    ]);
+    expect(mocks.createOrderApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        items: [
+          expect.objectContaining({
+            isNew: true,
+            name: 'Wolf Tee',
+            basePrice: 1420,
+            variants: [{ size: 'M', quantity: 30, price: 1420 }],
+          }),
+        ],
+      }),
+      'test-token'
+    );
   });
 
-  test('rejects empty items instead of passing NaN or missing subTotal', async () => {
-    await expect(
-      createMultiItemOrder({
-        channel: 'ONLINE_RETAIL',
-        items: [],
-      })
-    ).rejects.toThrow(/At least one item/);
-    expect(mocks.orderCreate).not.toHaveBeenCalled();
+  test('returns validation error on empty items without calling backend', async () => {
+    const res = await createMultiItemOrder({
+      channel: 'ONLINE_RETAIL',
+      items: [],
+    });
+    expect(res.success).toBe(false);
+    expect(res.code).toBe('VALIDATION_ERROR');
+    expect(mocks.createOrderApi).not.toHaveBeenCalled();
   });
 });

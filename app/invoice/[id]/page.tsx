@@ -1,33 +1,60 @@
 import React from 'react';
-import prisma from '@/lib/prisma';
 import { notFound } from 'next/navigation';
+import { getServerSession } from 'next-auth';
+import { authOptions } from '@/lib/auth';
+import { ApiError, getInvoiceByOrderId, type Order } from '@/lib/api';
 import { numberToWords } from '@/lib/numberToWords';
+import { DatabaseStatusBanner } from '@/components/DatabaseStatusBanner';
+
+export const dynamic = 'force-dynamic';
 
 export default async function InvoicePage({ params }: { params: { id: string } }) {
-  const order = await prisma.order.findUnique({
-    where: { id: params.id },
-    include: {
-      invoice: true,
-      items: {
-        include: { product: true }
-      }
+  const session = await getServerSession(authOptions).catch(() => null);
+  const accessToken = (session as any)?.accessToken as string | undefined;
+
+  let order: Order | null = null;
+  let loadError: { code: string; message: string } | null = null;
+
+  try {
+    order = await getInvoiceByOrderId(params.id, accessToken);
+  } catch (err) {
+    if (err instanceof ApiError) {
+      loadError = { code: err.code, message: err.message };
+    } else {
+      loadError = { code: 'BACKEND_UNREACHABLE', message: 'Unable to load invoice right now.' };
     }
-  });
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-[#f9f8f6] p-6 md:p-12">
+        <div className="max-w-3xl mx-auto space-y-6">
+          <DatabaseStatusBanner initialError={loadError} />
+        </div>
+      </div>
+    );
+  }
 
   if (!order) return notFound();
 
   const invoiceNumber = order.invoice?.invoiceNumber || 'N/A';
-  const issueDate = order.invoice?.issuedAt ? new Date(order.invoice.issuedAt).toLocaleDateString() : new Date(order.orderDate).toLocaleDateString();
+  const issueDate = order.invoice?.issuedAt
+    ? new Date(order.invoice.issuedAt).toLocaleDateString()
+    : new Date(order.orderDate).toLocaleDateString();
 
   return (
     <div className="min-h-screen bg-white text-black p-4 md:p-8 font-sans print:p-0 print:m-0">
-      <style dangerouslySetInnerHTML={{__html: `
+      <style
+        dangerouslySetInnerHTML={{
+          __html: `
         @media print {
           body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
           @page { size: A4; margin: 10mm; }
         }
-      `}} />
-      
+      `,
+        }}
+      />
+
       <div className="max-w-4xl mx-auto border-2 border-black relative">
         {/* Header */}
         <div className="flex justify-between items-start border-b-2 border-black p-2">
@@ -56,16 +83,18 @@ export default async function InvoicePage({ params }: { params: { id: string } }
             </div>
           </div>
           <div className="w-1/2">
-            <div className="bg-[#b91c1c] text-white font-bold p-1 text-sm border-b-2 border-black">Invoice Details</div>
+            <div className="bg-[#b91c1c] text-white font-bold p-1 text-sm border-b-2 border-black">
+              Invoice Details
+            </div>
             <div className="p-2 text-sm">
-              <p>Invoice No: <strong>{invoiceNumber}</strong></p>
+              <p>
+                Invoice No: <strong>{invoiceNumber}</strong>
+              </p>
               <p>Date: {issueDate}</p>
             </div>
           </div>
         </div>
-        <div className="border-b-2 border-black p-1 text-right text-xs font-bold">
-          Place of Supply: Maharashtra
-        </div>
+        <div className="border-b-2 border-black p-1 text-right text-xs font-bold">Place of Supply: Maharashtra</div>
 
         {/* Items Table */}
         <table className="w-full border-collapse border-b-2 border-black">
@@ -81,10 +110,12 @@ export default async function InvoicePage({ params }: { params: { id: string } }
             </tr>
           </thead>
           <tbody>
-            {order.items.map((item, idx) => (
+            {(order.items || []).map((item, idx) => (
               <tr key={item.id} className="text-sm border-b border-black">
                 <td className="border-r-2 border-black p-1 text-center">{idx + 1}</td>
-                <td className="border-r-2 border-black p-1">{item.product.name} {item.product.printName ? `(${item.product.printName})` : ''}</td>
+                <td className="border-r-2 border-black p-1">
+                  {item.product?.name || 'Item'} {item.product?.printName ? `(${item.product.printName})` : ''}
+                </td>
                 <td className="border-r-2 border-black p-1 text-center">{item.hsnSac || '-'}</td>
                 <td className="border-r-2 border-black p-1 text-center">{item.quantity}</td>
                 <td className="border-r-2 border-black p-1 text-center">{item.unit}</td>
@@ -92,7 +123,6 @@ export default async function InvoicePage({ params }: { params: { id: string } }
                 <td className="p-1 text-right">{item.totalPrice.toFixed(2)}</td>
               </tr>
             ))}
-            {/* Empty rows filler if needed, but not strictly requested. */}
           </tbody>
         </table>
 
@@ -111,13 +141,17 @@ export default async function InvoicePage({ params }: { params: { id: string } }
               <tbody className="text-sm">
                 <tr>
                   <td className="border-r-2 border-black p-1">CGST</td>
-                  <td className="border-r-2 border-black p-1 text-right">{(order.subTotal - order.discount).toFixed(2)}</td>
+                  <td className="border-r-2 border-black p-1 text-right">
+                    {(order.subTotal - order.discount).toFixed(2)}
+                  </td>
                   <td className="border-r-2 border-black p-1 text-right">{(order.taxRate / 2).toFixed(1)}%</td>
                   <td className="p-1 text-right">{(order.taxAmount / 2).toFixed(2)}</td>
                 </tr>
                 <tr>
                   <td className="border-r-2 border-black p-1">SGST</td>
-                  <td className="border-r-2 border-black p-1 text-right">{(order.subTotal - order.discount).toFixed(2)}</td>
+                  <td className="border-r-2 border-black p-1 text-right">
+                    {(order.subTotal - order.discount).toFixed(2)}
+                  </td>
                   <td className="border-r-2 border-black p-1 text-right">{(order.taxRate / 2).toFixed(1)}%</td>
                   <td className="p-1 text-right">{(order.taxAmount / 2).toFixed(2)}</td>
                 </tr>
@@ -130,7 +164,7 @@ export default async function InvoicePage({ params }: { params: { id: string } }
               <span>{order.subTotal.toFixed(2)}</span>
             </div>
             <div className="flex justify-between border-b border-black p-1">
-              <span>Discount(0.000%)</span>
+              <span>Discount</span>
               <span>{order.discount.toFixed(2)}</span>
             </div>
             <div className="flex justify-between border-b border-black p-1">
@@ -167,7 +201,9 @@ export default async function InvoicePage({ params }: { params: { id: string } }
         {/* Amount in words & Payment Mode */}
         <div className="flex border-b-2 border-black">
           <div className="w-1/2 border-r-2 border-black">
-            <div className="bg-[#b91c1c] text-white font-bold p-1 text-sm border-b-2 border-black">Invoice Amount In Words</div>
+            <div className="bg-[#b91c1c] text-white font-bold p-1 text-sm border-b-2 border-black">
+              Invoice Amount In Words
+            </div>
             <div className="p-2 text-sm font-bold uppercase">{numberToWords(order.totalAmount)}</div>
           </div>
           <div className="w-1/2 flex flex-col">
@@ -196,7 +232,6 @@ export default async function InvoicePage({ params }: { params: { id: string } }
             <div className="mt-auto">Authorized Signatory</div>
           </div>
         </div>
-
       </div>
     </div>
   );
