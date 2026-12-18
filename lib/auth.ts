@@ -18,13 +18,14 @@ export const authOptions: NextAuthOptions = {
 
         try {
           const res = await loginAdmin(inputEmail, inputPassword);
-          if (!res?.accessToken) return null;
+          const accessToken = res?.token || res?.accessToken;
+          if (!accessToken) return null;
 
           return {
             id: res.user?.id || inputEmail,
             name: res.user?.name || 'Admin',
             email: res.user?.email || inputEmail,
-            accessToken: res.accessToken,
+            accessToken,
           } as any;
         } catch {
           return null;
